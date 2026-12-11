@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector
+        run: go test -race -v ./...
+
+      - name: Build static pure-Go binary (CGO_ENABLED=0)
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o hybrid-seal ./cmd/hybrid-seal
+
+      - name: End-to-end CLI smoke test
+        run: |
+          ./hybrid-seal version
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR"' EXIT
+          ./hybrid-seal keygen --out "$TMPDIR/identity"
+          ./hybrid-seal fingerprint --pub "$TMPDIR/identity.pub"
+          printf 'hybrid-seal v0.2.0 ci streaming roundtrip payload\n' > "$TMPDIR/secret.bin"
+          ./hybrid-seal encrypt --recipient "$TMPDIR/identity.pub" --in "$TMPDIR/secret.bin" --out "$TMPDIR/secret.bin.hseal"
+          ./hybrid-seal inspect --in "$TMPDIR/secret.bin.hseal"
+          ./hybrid-seal decrypt --identity "$TMPDIR/identity.key" --in "$TMPDIR/secret.bin.hseal" --out "$TMPDIR/restored.bin"
+          cmp "$TMPDIR/secret.bin" "$TMPDIR/restored.bin"
